@@ -5,8 +5,6 @@ import json
 import os
 from pathlib import Path
 import sys
-from typing import Optional
-from urllib.parse import urlsplit, urlunsplit
 
 
 class UsageError(Exception):
@@ -25,11 +23,10 @@ class Settings:
     format: str
     expect_model: str
     expect_thinking: str
-    proxy: Optional[str] = None
 
 
 DEFAULTS = {'app': '/Applications/Gemini.app', 'timeout': 120, 'format': 'text',
-            'expect_model': 'neon', 'expect_thinking': 'medium', 'proxy': None}
+            'expect_model': 'neon', 'expect_thinking': 'medium'}
 MODELS = ('neon', 'hydrogen', 'carbon', 'any')
 THINKING = ('low', 'medium', 'high', 'deep', 'any')
 
@@ -60,18 +57,8 @@ def _settings(arguments):
             raise ValueError()
         if values['format'] not in ('text', 'json') or values['expect_model'] not in MODELS or values['expect_thinking'] not in THINKING:
             raise ValueError()
-        proxy = values['proxy']
-        if proxy is not None:
-            if not isinstance(proxy, str) or any(character.isspace() or ord(character) < 32 for character in proxy):
-                raise ValueError()
-            parts = urlsplit(proxy)
-            if (parts.scheme != 'http' or not parts.hostname or parts.port is None or not 0 < parts.port <= 65535
-                    or parts.username is not None or parts.password is not None
-                    or parts.path not in ('', '/') or parts.query or parts.fragment):
-                raise ValueError()
-            proxy = urlunsplit(('http', parts.netloc, '', '', ''))
         return Settings(Path(values['app']).expanduser(), float(timeout), values['format'],
-                        values['expect_model'], values['expect_thinking'], proxy)
+                        values['expect_model'], values['expect_thinking'])
     except (ValueError, TypeError):
         raise UsageError('Invalid configuration value. See config.example.json and doorbell --help.')
 
@@ -84,7 +71,6 @@ def _parser():
     parser.add_argument('--format', choices=('text', 'json'), help='Output format (default: text)')
     parser.add_argument('--json', action='store_true', help='Shortcut for --format json')
     parser.add_argument('--config', help='JSON configuration file')
-    parser.add_argument('--proxy', help='HTTP CONNECT proxy URL; configuration changes can restart Gemini')
     parser.add_argument('--expect-model', choices=MODELS, help='Validate the reply model; does not switch the client (default: neon)')
     parser.add_argument('--expect-thinking', choices=THINKING, help='Validate the thinking level; does not switch the client (default: medium)')
     parser.add_argument('--check', action='store_true', help='Check local prerequisites without sending a prompt')

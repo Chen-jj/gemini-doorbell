@@ -31,7 +31,6 @@ No Python package installation is required. On the first request, the local help
 ./doorbell --app /Applications/Gemini.app '你好'
 ./doorbell --config config.example.json '你好'
 ./doorbell --expect-model neon --expect-thinking medium '你好'
-./doorbell --proxy http://proxy.example.invalid:8080 '你好'
 ```
 
 The default configuration file is `~/.config/gemini-doorbell/config.json`. Command-line options override file values. See [config.example.json](config.example.json).
@@ -42,13 +41,10 @@ The default configuration file is `~/.config/gemini-doorbell/config.json`. Comma
 | `--timeout` | Invocation deadline in seconds |
 | `--format text\|json`, `--json` | Output format |
 | `--config` | Configuration file |
-| `--proxy` | HTTP CONNECT proxy for the native Gemini process |
 | `--expect-model` | Verify `neon`, `hydrogen`, `carbon`, or `any` |
 | `--expect-thinking` | Verify `low`, `medium`, `high`, `deep`, or `any` |
 
 The expectation options validate client settings and the completed reply. They do not change the model picker. Select the model and thinking level in Gemini before running the command. The selected options remain subject to your Gemini account's availability.
-
-The proxy example is a placeholder; pass your own proxy URL. HTTP CONNECT proxies without embedded credentials are supported. An explicit proxy is applied to Gemini's process environment, including its gRPC transport. When configuration changes, doorbell asks Gemini to quit normally and launches it again; finish client work before changing proxies. If normal quitting is refused, close Gemini yourself and retry. With no configured proxy, the existing client network configuration is used. `--check` does not apply or test the proxy.
 
 Each request creates a new conversation. Only prompt text is accepted; file attachments and conversation continuation are not part of this CLI.
 

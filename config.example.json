@@ -3,6 +3,5 @@
   "timeout": 120,
   "format": "text",
   "expect_model": "neon",
-  "expect_thinking": "medium",
-  "proxy": null
+  "expect_thinking": "medium"
 }
