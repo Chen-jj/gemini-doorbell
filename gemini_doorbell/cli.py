@@ -1,0 +1,130 @@
+"""The only supported public interface."""
+import argparse
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import sys
+
+
+class UsageError(Exception):
+    pass
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise UsageError('Invalid arguments. Run doorbell --help for usage.')
+
+
+@dataclass(frozen=True)
+class Settings:
+    app: Path
+    timeout: float
+    format: str
+    expect_model: str
+    expect_thinking: str
+
+
+DEFAULTS = {'app': '/Applications/Gemini.app', 'timeout': 120, 'format': 'text',
+            'expect_model': 'neon', 'expect_thinking': 'medium'}
+MODELS = ('neon', 'hydrogen', 'carbon', 'any')
+THINKING = ('low', 'medium', 'high', 'deep', 'any')
+
+
+def _settings(arguments):
+    values = dict(DEFAULTS)
+    default_file = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'gemini-doorbell/config.json'
+    file = Path(arguments.config).expanduser() if arguments.config else default_file
+    if arguments.config or file.exists():
+        try:
+            data = json.loads(file.read_text(encoding='utf-8'))
+            if not isinstance(data, dict) or set(data) - set(DEFAULTS):
+                raise ValueError()
+            values.update(data)
+        except Exception:
+            raise UsageError('Could not load the configuration. Check its JSON and supported keys.')
+    for key in DEFAULTS:
+        value = getattr(arguments, key, None)
+        if value is not None:
+            values[key] = value
+    if arguments.json:
+        values['format'] = 'json'
+    try:
+        if not isinstance(values['app'], str) or not values['app'].strip():
+            raise ValueError()
+        timeout = values['timeout']
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 3600:
+            raise ValueError()
+        if values['format'] not in ('text', 'json') or values['expect_model'] not in MODELS or values['expect_thinking'] not in THINKING:
+            raise ValueError()
+        return Settings(Path(values['app']).expanduser(), float(timeout), values['format'],
+                        values['expect_model'], values['expect_thinking'])
+    except (ValueError, TypeError):
+        raise UsageError('Invalid configuration value. See config.example.json and doorbell --help.')
+
+
+def _parser():
+    parser = Parser(prog='doorbell', description='Talk to the installed Gemini desktop client.')
+    parser.add_argument('prompt', nargs='?', help='Prompt text, or read it from standard input')
+    parser.add_argument('--app', help='Gemini application path')
+    parser.add_argument('--timeout', type=float, help='Deadline in seconds (default: 120)')
+    parser.add_argument('--format', choices=('text', 'json'), help='Output format (default: text)')
+    parser.add_argument('--json', action='store_true', help='Shortcut for --format json')
+    parser.add_argument('--config', help='JSON configuration file')
+    parser.add_argument('--expect-model', choices=MODELS, help='Validate the reply model; does not switch the client (default: neon)')
+    parser.add_argument('--expect-thinking', choices=THINKING, help='Validate the thinking level; does not switch the client (default: medium)')
+    parser.add_argument('--check', action='store_true', help='Check local prerequisites without sending a prompt')
+    return parser
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    settings = None
+    options = argv[:argv.index('--')] if '--' in argv else argv
+    json_output = ('--json' in options or '--format=json' in options
+                   or any(options[index:index + 2] == ['--format', 'json'] for index in range(len(options))))
+    try:
+        arguments = _parser().parse_args(argv)
+        settings = _settings(arguments)
+        json_output = settings.format == 'json'
+        from ._engine import ClientError, ask, check
+        if arguments.check:
+            if arguments.prompt is not None:
+                raise UsageError('--check does not accept a prompt.')
+            result = check(settings)
+            ready = all(result.values())
+            if json_output:
+                print(json.dumps({'ready': ready, 'checks': result}))
+            else:
+                for name, passed in result.items():
+                    print(name.replace('_', ' ') + ': ' + ('ready' if passed else 'not ready'))
+            return 0 if ready else 1
+        if arguments.prompt is None:
+            if sys.stdin.isatty():
+                raise UsageError('Provide a prompt argument or pipe a prompt through standard input.')
+            prompt = sys.stdin.read().removesuffix('\n')
+        else:
+            prompt = arguments.prompt
+        if not prompt.strip():
+            raise UsageError('A nonempty prompt is required.')
+        reply = ask(prompt, settings)
+        if json_output:
+            print(json.dumps({'response': reply.response, 'model': reply.model,
+                              'thinking': reply.thinking}, ensure_ascii=False))
+        else:
+            print(reply.response)
+        return 0
+    except UsageError as error:
+        code, message, status = 'invalid_configuration', str(error), 2
+    except Exception as error:
+        from ._engine import ClientError
+        if isinstance(error, ClientError):
+            code, message = error.code, str(error)
+        else:
+            code, message = 'local_client_error', 'The local Gemini request failed. Check the client and local prerequisites.'
+        status = 1
+    if json_output:
+        print(json.dumps({'error': {'code': code, 'message': message}}))
+    else:
+        print('doorbell: ' + message, file=sys.stderr)
+    return status

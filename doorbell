@@ -1,0 +1,9 @@
+#!/usr/bin/python3 -B
+"""Run the public CLI directly from a clone."""
+import sys
+
+sys.dont_write_bytecode = True
+from gemini_doorbell.cli import main
+
+if __name__ == '__main__':
+    raise SystemExit(main())
