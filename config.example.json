@@ -2,6 +2,6 @@
   "app": "/Applications/Gemini.app",
   "timeout": 120,
   "format": "text",
-  "expect_model": "neon",
-  "expect_thinking": "medium"
+  "expect_model": "any",
+  "expect_thinking": "any"
 }

@@ -20,7 +20,7 @@ No Python package installation is required. On the first request, the local help
 - A compatible native Gemini app on macOS, signed in with your own account.
 - Python 3.9+ and Apple Command Line Tools or Xcode.
 - Local Gemini data access permitted by macOS.
-- The expected model and thinking level selected in Gemini. Defaults are Neon and Medium, with automatic model selection disabled.
+- Your preferred model and thinking level selected in Gemini. By default, doorbell follows the client's selection; expectation checks are opt-in.
 
 `--check` checks local prerequisites; it does not send a model request or verify remote account eligibility.
 
@@ -44,7 +44,7 @@ The default configuration file is `~/.config/gemini-doorbell/config.json`. Comma
 | `--expect-model` | Verify `neon`, `hydrogen`, `carbon`, or `any` |
 | `--expect-thinking` | Verify `low`, `medium`, `high`, `deep`, or `any` |
 
-The expectation options validate client settings and the completed reply. They do not change the model picker. Select the model and thinking level in Gemini before running the command. The selected options remain subject to your Gemini account's availability.
+The expectation options validate client settings and the completed reply. They do not change the model picker. Select the model and thinking level in Gemini before running an explicit expectation check. For a specific thinking expectation, disable automatic model selection. With no expectation options, doorbell follows your client's current selection. Model availability remains subject to your Gemini account.
 
 Each request creates a new conversation. Only prompt text is accepted; file attachments and conversation continuation are not part of this CLI.
 

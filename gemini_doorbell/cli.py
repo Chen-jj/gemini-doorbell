@@ -26,7 +26,7 @@ class Settings:
 
 
 DEFAULTS = {'app': '/Applications/Gemini.app', 'timeout': 120, 'format': 'text',
-            'expect_model': 'neon', 'expect_thinking': 'medium'}
+            'expect_model': 'any', 'expect_thinking': 'any'}
 MODELS = ('neon', 'hydrogen', 'carbon', 'any')
 THINKING = ('low', 'medium', 'high', 'deep', 'any')
 
@@ -71,8 +71,8 @@ def _parser():
     parser.add_argument('--format', choices=('text', 'json'), help='Output format (default: text)')
     parser.add_argument('--json', action='store_true', help='Shortcut for --format json')
     parser.add_argument('--config', help='JSON configuration file')
-    parser.add_argument('--expect-model', choices=MODELS, help='Validate the reply model; does not switch the client (default: neon)')
-    parser.add_argument('--expect-thinking', choices=THINKING, help='Validate the thinking level; does not switch the client (default: medium)')
+    parser.add_argument('--expect-model', choices=MODELS, help='Optionally validate the reply model; does not switch the client (default: any)')
+    parser.add_argument('--expect-thinking', choices=THINKING, help='Optionally validate the thinking level; does not switch the client (default: any)')
     parser.add_argument('--check', action='store_true', help='Check local prerequisites without sending a prompt')
     return parser
 

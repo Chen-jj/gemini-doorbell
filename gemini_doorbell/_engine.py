@@ -170,8 +170,8 @@ def _messages(rows, keys, decoder, timeout):
 def _model_and_thinking(label):
     model = next((name for name in ('neon', 'hydrogen', 'carbon')
                   if re.search(r'\b' + name + r'\b', label, re.I)), 'unknown')
-    patterns = {'medium': r'medium|中度思考', 'low': r'\blow\b|低度思考|标准思考',
-                'high': r'\bhigh\b|高度思考|扩展思考', 'deep': r'deep.?think|深度思考'}
+    patterns = {'medium': r'medium|中度思考|中阶', 'low': r'\blow\b|低度思考|标准思考|低阶',
+                'high': r'\bhigh\b|高度思考|扩展思考|高阶', 'deep': r'deep.?think|深度思考'}
     thinking = next((name for name, pattern in patterns.items() if re.search(pattern, label, re.I)), 'unknown')
     return model, thinking
 
@@ -187,9 +187,10 @@ def ask(prompt, settings):
 
     _client(settings.app)
     profile = _profile()
-    thinking = _thinking(profile)
-    if settings.expect_thinking != 'any' and thinking != settings.expect_thinking:
-        raise ClientError('thinking_mismatch', 'Select the expected thinking level in Gemini before sending.')
+    if settings.expect_thinking != 'any':
+        thinking = _thinking(profile)
+        if thinking != settings.expect_thinking:
+            raise ClientError('thinking_mismatch', 'Select the expected thinking level in Gemini before sending.')
     lock_file = Path('/private/tmp') / ('gemini-doorbell-' + str(os.getuid()) + '.lock')
     with lock_file.open('a') as lock:
         try:
