@@ -196,6 +196,12 @@ def ask(prompt, settings):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ClientError('request_in_progress', 'Another doorbell request is already running.')
+        if settings.proxy:
+            from ._proxy import ProxyError, ensure_proxy
+            try:
+                ensure_proxy(settings.app, settings.proxy, remaining)
+            except ProxyError as error:
+                raise ClientError('proxy_configuration_failed', str(error))
         decoder = _decoder(remaining(60))
         keys = _keys(remaining(30))
         process = subprocess.run(['/usr/bin/open', '-a', str(settings.app), 'googlegemini://newchat'],

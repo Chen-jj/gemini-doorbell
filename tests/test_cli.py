@@ -48,6 +48,18 @@ class CliContractTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(json.loads(result.stdout)['error']['code'], 'invalid_configuration')
 
+    def test_proxy_validation_does_not_echo_credentials(self):
+        secret = 'synthetic-proxy-secret'
+        result = self.call('--json', '--proxy', 'http://reader:' + secret + '@proxy.example.invalid:8080', 'hello')
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(json.loads(result.stdout)['error']['code'], 'invalid_configuration')
+        self.assertNotIn(secret, result.stdout + result.stderr)
+
+    def test_non_http_proxy_is_rejected_before_a_client_request(self):
+        result = self.call('--json', '--proxy', 'socks5://proxy.example.invalid:1080', 'hello')
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(json.loads(result.stdout)['error']['code'], 'invalid_configuration')
+
 
 if __name__ == '__main__':
     unittest.main()
