@@ -159,6 +159,7 @@ def _messages(rows, keys, decoder, timeout):
                 'sender': message.get(2), 'text': message.get(3, b'').decode('utf-8'),
                 'label': message.get(28, b'').decode('utf-8'), 'complete': message.get(32),
                 'created': timestamp.get(1, 0) + timestamp.get(2, 0) / 1000000000,
+                'delivery': message.get(7), 'abort': message.get(41),
             }
         return result
     except (LocalDataError, KeyError, ValueError, UnicodeError, struct.error,
@@ -197,6 +198,11 @@ def ask(prompt, settings):
             raise ClientError('request_in_progress', 'Another doorbell request is already running.')
         decoder = _decoder(remaining(60))
         keys = _keys(remaining(30))
+        process = subprocess.run(['/usr/bin/open', '-a', str(settings.app), 'googlegemini://newchat'],
+                                 capture_output=True, timeout=remaining(10))
+        if process.returncode:
+            raise ClientError('client_request_failed', 'Gemini could not open a new conversation.')
+        time.sleep(remaining(1))
         database = Path.home() / ('Library/Caches/com.google.GeminiMacOS/Gemini/' + profile + '/ChatInfo2.store')
         try:
             connection = sqlite3.connect('file:' + str(database) + '?mode=ro', uri=True, timeout=5)
@@ -226,6 +232,11 @@ def ask(prompt, settings):
                         changed.append(row)
                 if changed:
                     decoded.update(_messages(changed, keys, decoder, remaining(20)))
+                rejected = [row for row in users if decoded.get(row['pk'], {}).get('text') == prompt
+                            and (decoded.get(row['pk'], {}).get('delivery') == 2
+                                 or decoded.get(row['pk'], {}).get('abort', 0))]
+                if rejected:
+                    raise ClientError('client_rejected_request', 'Gemini rejected the request. Check the client account and conversation before retrying.')
                 matched = [row for row in users if decoded.get(row['pk'], {}).get('text') == prompt
                            and decoded.get(row['pk'], {}).get('created', 0) >= submitted - 2]
                 chats = {row['chat'] for row in matched}
