@@ -1,0 +1,31 @@
+{
+  "name": "gemini-doorbell",
+  "version": "0.1.0",
+  "description": "A small local CLI for the installed native Gemini macOS app",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "gemini-doorbell": "bin/doorbell.mjs",
+    "doorbell": "bin/doorbell.mjs"
+  },
+  "files": [
+    "bin/doorbell.mjs",
+    "doorbell",
+    "gemini_doorbell/__init__.py",
+    "gemini_doorbell/cli.py",
+    "gemini_doorbell/_engine.py",
+    "gemini_doorbell/_platform.py",
+    "gemini_doorbell/_decrypt.swift",
+    "config.example.json"
+  ],
+  "os": ["darwin"],
+  "engines": {"node": ">=18"},
+  "keywords": ["gemini", "cli", "macos", "local"],
+  "scripts": {
+    "test": "node --test tests/npm-launcher.test.mjs && python3 -B -m unittest discover -s tests"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  }
+}

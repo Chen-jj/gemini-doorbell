@@ -4,7 +4,16 @@ A small, unofficial CLI for the installed Gemini macOS app.
 
 ## Quick start
 
-Clone the repository, enter its directory, and run:
+Install the npm package on macOS:
+
+```sh
+npm install -g gemini-doorbell
+gemini-doorbell --check
+gemini-doorbell '你好'
+gemini-doorbell --json '你好'
+```
+
+`doorbell` is also available as a shorter command. To run from a clone without installing the package:
 
 ```sh
 ./doorbell --check
@@ -13,7 +22,7 @@ Clone the repository, enter its directory, and run:
 printf '你好' | ./doorbell
 ```
 
-No Python package installation is required. On the first request, the local helper is built automatically into the user cache outside the checkout.
+No Python package installation or npm install hook is required. Node.js 18+ launches the existing native integration. On the first request, the local helper is built automatically into the user cache outside the checkout.
 
 ## Requirements
 
@@ -31,6 +40,8 @@ No Python package installation is required. On the first request, the local help
 ./doorbell --app /Applications/Gemini.app '你好'
 ./doorbell --config config.example.json '你好'
 ./doorbell --expect-model neon --expect-thinking medium '你好'
+./doorbell --input prompt.txt --json
+./doorbell --no-config '你好'
 ```
 
 The default configuration file is `~/.config/gemini-doorbell/config.json`. Command-line options override file values. See [config.example.json](config.example.json).
@@ -41,6 +52,9 @@ The default configuration file is `~/.config/gemini-doorbell/config.json`. Comma
 | `--timeout` | Invocation deadline in seconds |
 | `--format text\|json`, `--json` | Output format |
 | `--config` | Configuration file |
+| `--no-config` | Ignore the default configuration file |
+| `--input` | Read a UTF-8 prompt text file, without uploading it as an attachment |
+| `--version` | Show package version |
 | `--expect-model` | Verify `neon`, `hydrogen`, `carbon`, or `any` |
 | `--expect-thinking` | Verify `low`, `medium`, `high`, `deep`, or `any` |
 
@@ -70,12 +84,12 @@ No prompt, reply, or local account details are written into the checkout by defa
 
 The adapter uses native client behavior that can change between releases. Current integration coverage is for Apple Silicon and the compatible macOS Gemini client family. Other architectures, model/locale combinations, and future client releases require validation.
 
-The supported interface is `./doorbell`; modules beginning with `_` are private implementation details.
+The supported interfaces are `gemini-doorbell`, `doorbell`, and the local `./doorbell` launcher; modules beginning with `_` are private implementation details.
 
 ## Development
 
 ```sh
-python3 -B -m unittest discover -s tests
+npm test
 ```
 
 ## License

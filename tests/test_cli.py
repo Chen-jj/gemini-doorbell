@@ -48,6 +48,23 @@ class CliContractTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(json.loads(result.stdout)['error']['code'], 'invalid_configuration')
 
+    def test_missing_prompt_file_does_not_disclose_its_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / 'private-input.txt'
+            result = self.call('--no-config', '--json', '--input', str(file))
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn(directory, result.stdout + result.stderr)
+
+    def test_prompt_file_and_argument_are_mutually_exclusive(self):
+        result = self.call('--no-config', '--json', '--input', 'unused.txt', 'hello')
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(json.loads(result.stdout)['error']['code'], 'invalid_configuration')
+
+    def test_no_config_does_not_allow_an_explicit_config_file(self):
+        result = self.call('--no-config', '--json', '--config', 'unused.json', 'hello')
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(json.loads(result.stdout)['error']['code'], 'invalid_configuration')
+
 
 if __name__ == '__main__':
     unittest.main()

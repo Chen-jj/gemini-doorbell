@@ -24,3 +24,9 @@ acceptance/
 final-acceptance/
 result.json
 events.json
+.npmrc
+*.tgz
+node_modules/
+prompt*.txt
+inputs/
+outputs/

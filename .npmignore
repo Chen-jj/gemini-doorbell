@@ -1,0 +1,16 @@
+__pycache__/
+**/__pycache__/**
+*.py[cod]
+**/*.py[cod]
+*.log
+.npmrc
+.env
+.env.*
+tests/
+evidence/
+artifacts/
+verification/
+acceptance/
+final-acceptance/
+build/
+dist/

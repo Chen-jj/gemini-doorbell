@@ -35,7 +35,9 @@ def _settings(arguments):
     values = dict(DEFAULTS)
     default_file = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'gemini-doorbell/config.json'
     file = Path(arguments.config).expanduser() if arguments.config else default_file
-    if arguments.config or file.exists():
+    if arguments.no_config and arguments.config:
+        raise UsageError('--no-config and --config cannot be used together.')
+    if not arguments.no_config and (arguments.config or file.exists()):
         try:
             data = json.loads(file.read_text(encoding='utf-8'))
             if not isinstance(data, dict) or set(data) - set(DEFAULTS):
@@ -66,11 +68,18 @@ def _settings(arguments):
 def _parser():
     parser = Parser(prog='doorbell', description='Talk to the installed Gemini desktop client.')
     parser.add_argument('prompt', nargs='?', help='Prompt text, or read it from standard input')
+    parser.add_argument('--input', help='Read UTF-8 prompt text from a file; this is not an attachment upload')
     parser.add_argument('--app', help='Gemini application path')
     parser.add_argument('--timeout', type=float, help='Deadline in seconds (default: 120)')
     parser.add_argument('--format', choices=('text', 'json'), help='Output format (default: text)')
     parser.add_argument('--json', action='store_true', help='Shortcut for --format json')
     parser.add_argument('--config', help='JSON configuration file')
+    parser.add_argument('--no-config', action='store_true', help='Ignore the default configuration file')
+    try:
+        version = json.loads(Path(__file__).resolve().parents[1].joinpath('package.json').read_text())['version']
+    except Exception:
+        version = 'development'
+    parser.add_argument('--version', action='version', version='gemini-doorbell ' + version)
     parser.add_argument('--expect-model', choices=MODELS, help='Optionally validate the reply model; does not switch the client (default: any)')
     parser.add_argument('--expect-thinking', choices=THINKING, help='Optionally validate the thinking level; does not switch the client (default: any)')
     parser.add_argument('--check', action='store_true', help='Check local prerequisites without sending a prompt')
@@ -89,8 +98,8 @@ def main(argv=None):
         json_output = settings.format == 'json'
         from ._engine import ClientError, ask, check
         if arguments.check:
-            if arguments.prompt is not None:
-                raise UsageError('--check does not accept a prompt.')
+            if arguments.prompt is not None or arguments.input is not None:
+                raise UsageError('--check does not accept prompt input.')
             result = check(settings)
             ready = all(result.values())
             if json_output:
@@ -99,7 +108,14 @@ def main(argv=None):
                 for name, passed in result.items():
                     print(name.replace('_', ' ') + ': ' + ('ready' if passed else 'not ready'))
             return 0 if ready else 1
-        if arguments.prompt is None:
+        if arguments.input is not None:
+            if arguments.prompt is not None:
+                raise UsageError('Use a prompt argument or --input, not both.')
+            try:
+                prompt = Path(arguments.input).expanduser().read_text(encoding='utf-8').removesuffix('\n')
+            except Exception:
+                raise UsageError('Could not read the input file as UTF-8 prompt text.')
+        elif arguments.prompt is None:
             if sys.stdin.isatty():
                 raise UsageError('Provide a prompt argument or pipe a prompt through standard input.')
             prompt = sys.stdin.read().removesuffix('\n')
