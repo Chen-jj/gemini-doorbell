@@ -57,6 +57,8 @@ The default configuration file is `~/.config/gemini-doorbell/config.json`. Comma
 | `--version` | Show package version |
 | `--expect-model` | Verify `neon`, `hydrogen`, `carbon`, or `any` |
 | `--expect-thinking` | Verify `low`, `medium`, `high`, `deep`, or `any` |
+| `--diagnostics` | Include redacted progress in JSON output, or on stderr for text output |
+| `--resume TOKEN` | Wait for an earlier request using its opaque local token, without sending another prompt |
 
 The expectation options validate client settings and the completed reply. They do not change the model picker. Select the model and thinking level in Gemini before running an explicit expectation check. For a specific thinking expectation, disable automatic model selection. With no expectation options, doorbell follows your client's current selection. Model availability remains subject to your Gemini account.
 
@@ -74,7 +76,58 @@ Text output is the completed reply. JSON output has this shape:
 }
 ```
 
-Errors have a stable code and a short message, with a nonzero exit status. The CLI does not automatically resend timed-out requests; check Gemini before retrying.
+`model` and `thinking` come from the completed assistant message's native model label, rather than the current picker or the requested expectation. A recognized Hydrogen middle-tier reply returns `hydrogen` and `medium`. Unrecognized labels return `unknown`; explicit expectation checks fail instead of substituting the expected value. This identifies the model reported by the client, not a backend build identifier.
+
+Errors have a stable code and a short message, with a nonzero exit status. Without `--diagnostics`, successful JSON retains exactly the three fields above.
+
+## Pipeline diagnostics and timeout recovery
+
+```sh
+printf '%s' 'Translate into Chinese: The door is open. Reply with only the translation.' \
+  | gemini-doorbell --no-config --json --diagnostics --timeout 90
+```
+
+Diagnostics contain only progress flags, a client version and elapsed seconds. They exclude prompts, replies, native account/conversation identifiers, paths and stack traces. The reply itself remains in `response` on success.
+
+| Diagnostic | Meaning |
+| --- | --- |
+| `submission: not_attempted` | No prompt handoff was attempted |
+| `submission: unknown` | Prompt handoff was attempted, but dispatch could not be confirmed |
+| `submission: dispatched` | macOS accepted the handoff; this alone does not prove server acceptance |
+| `user_message_matched` | The exact prompt was found in a new native user record |
+| `assistant_reply_found` | An assistant message followed that user message in the same conversation |
+| `assistant_state` | `not_observed`, `generating`, `unknown`, `aborted`, or `complete` |
+
+When a dispatched request times out, JSON includes `error.resume_token`. Save that opaque token and query the original request:
+
+```sh
+gemini-doorbell --no-config --json --diagnostics --resume "$token" --timeout 180
+```
+
+`--resume` reads local records and waits for completion; it never opens a new conversation or submits a prompt. It accepts no prompt argument or `--input`. Repeated recovery queries are safe. The original user record is pinned once matched, so a later identical prompt cannot replace it. The model/thinking expectation options apply to the recovered reply, without checking the current picker.
+
+The CLI never automatically resends a timed-out request. If recovery also times out, retain the token and query again or inspect Gemini. An unmatched request with uncertain dispatch does not prove that generation never happened. Receipts require the same macOS user, Gemini account and runtime cache; clearing the cache removes recovery tokens. Requests made with version 0.1.0 have no receipt and require checking Gemini manually.
+
+Receipts stay outside the checkout with private file permissions. They contain fingerprints and numeric record cursors, without prompt/reply text, credentials, or native conversation identifiers. Text-mode errors also print a resume token when one is available.
+
+## Prompt length and structured replies
+
+stdin and `--input` both carry UTF-8 prompt text through the native URL handoff. Spaces use `%20`; literal `+`, `%`, `&`, quotes, newlines and Unicode are percent-encoded to preserve the exact prompt. No truncation is applied.
+
+The supported transport limit is **131,072 bytes (128 KiB) for the entire encoded URI**, including the scheme, query keys and action. Larger requests return `prompt_too_large` before opening Gemini or submitting a prompt. This is an explicit Doorbell transport bound, not a model context or output-token limit. Unicode, spaces and JSON punctuation expand during URL encoding, so source-file size is not the encoded size.
+
+Doorbell returns the complete assistant text without parsing or repairing model JSON. The pipeline should parse `response`, validate its JSON schema and check subtitle IDs before accepting the translation. Model context size, output length and schema adherence depend on the selected client model/account; reduce subtitle batches if those validations fail.
+
+Native acceptance on 2026-12-12 used Gemini 1.153.4.1690, Hydrogen, a fresh clone and an npm tarball installed into an external temporary prefix. All completed replies reported `hydrogen` / `medium`:
+
+| Synthetic request | Encoded URI bytes | Response UTF-8 bytes | Observed time |
+| --- | ---: | ---: | ---: |
+| Short translation | 135 | 12 | 6.367 s |
+| Schema and two subtitles, including special characters | 955 | 130 | 6.351 s |
+| Schema, context padding and 100 subtitles | 46,080 | 4,095 | 9.884 s |
+| Schema and two subtitles at the transport bound | 131,072 | 130 | 7.878 s |
+
+The subtitle responses passed strict JSON parsing, required-field checks and exact ID/order validation. A 131,073-byte request was rejected before native submission. A separate 100-subtitle request timed out at 3.004 seconds, then recovery returned its 4,095-byte completed reply in 6.224 seconds; a repeated recovery took 0.154 seconds. These samples verify the transport bound and a 100-subtitle structured reply; they do not establish Gemini's maximum model context or maximum reply length. Timings vary with client and service conditions.
 
 ## Local data and compatibility
 
@@ -82,7 +135,7 @@ Generation uses your installed Gemini client and its existing sign-in. This prog
 
 No prompt, reply, or local account details are written into the checkout by default. Treat redirected output as personal data. Runtime build files stay in the user cache.
 
-The adapter uses native client behavior that can change between releases. Current integration coverage is for Apple Silicon and the compatible macOS Gemini client family. Other architectures, model/locale combinations, and future client releases require validation.
+The adapter uses native client behavior that can change between releases. Integration acceptance targets Apple Silicon, Gemini **1.153.4.1690**, and Hydrogen with a middle-tier thinking label. Other architectures, model/locale combinations, and future client releases require validation.
 
 The supported interfaces are `gemini-doorbell`, `doorbell`, and the local `./doorbell` launcher; modules beginning with `_` are private implementation details.
 
@@ -91,6 +144,14 @@ The supported interfaces are `gemini-doorbell`, `doorbell`, and the local `./doo
 ```sh
 npm test
 ```
+
+Run opt-in real acceptance from a fresh clone, with the selected Gemini model set to Hydrogen and middle-tier thinking. It sends synthetic translation requests through the public commands and checks strict JSON, 100 subtitle IDs, encoded transport lengths, timeout recovery, and repeated recovery:
+
+```sh
+npm run test:live -- --output /private/tmp/doorbell-live-acceptance
+```
+
+Pass repeated `--command` paths to also test `gemini-doorbell` / `doorbell` installed from an npm tarball into a temporary prefix. Keep the tarball, prefix and acceptance directory outside the checkout. The evidence directory contains live synthetic responses; the console reports only progress and validation summaries. Contract checks in `npm test` use synthetic native records and never call Gemini.
 
 ## License
 

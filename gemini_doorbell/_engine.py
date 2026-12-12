@@ -9,19 +9,22 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import secrets
 import sqlite3
 import struct
 import subprocess
 import sys
 import time
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from ._platform import LocalDataError, fields
 
 
 class ClientError(Exception):
-    def __init__(self, code, message):
+    def __init__(self, code, message, diagnostics=None, resume_token=None):
         self.code = code
+        self.diagnostics = diagnostics
+        self.resume_token = resume_token
         super().__init__(message)
 
 
@@ -30,6 +33,63 @@ class Reply:
     response: str
     model: str
     thinking: str
+    diagnostics: dict = None
+
+
+# A transport bound, separate from Gemini's account/model context limits.
+MAX_URI_BYTES = 128 * 1024
+
+
+def _request_uri(prompt):
+    # The native client percent-decodes query values, but does not form-decode '+'.
+    uri = 'googlegemini://?' + urlencode({'prompt': prompt, 'action': 'submit'}, quote_via=quote)
+    if len(uri.encode('utf-8')) > MAX_URI_BYTES:
+        raise ClientError('prompt_too_large', 'The encoded request exceeds the 128 KiB transport limit; split the prompt.')
+    return uri
+
+
+def _cache_directory():
+    base = Path(os.environ.get('XDG_CACHE_HOME', str(Path.home() / '.cache')))
+    directory = base / 'gemini-doorbell'
+    project = Path(__file__).resolve().parent.parent
+    if directory.resolve().is_relative_to(project):
+        raise ClientError('unsafe_cache_location', 'Keep the runtime cache outside the project checkout.')
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return directory
+
+
+def _fingerprint(value):
+    return hashlib.sha256(value.encode('utf-8')).hexdigest()
+
+
+def _save_receipt(token, receipt):
+    directory = _cache_directory() / 'requests'
+    directory.mkdir(exist_ok=True, mode=0o700)
+    temporary = directory / (token + '-' + secrets.token_hex(8) + '.tmp')
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, 'w') as file:
+            json.dump(receipt, file)
+        temporary.replace(directory / (token + '.json'))
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _load_receipt(token, profile):
+    if not re.fullmatch(r'[a-f0-9]{32}', token):
+        raise ClientError('invalid_resume_token', 'Use the opaque resume token returned by a previous request.')
+    try:
+        receipt = json.loads((_cache_directory() / 'requests' / (token + '.json')).read_text())
+        if (receipt['version'] != 1 or receipt['profile_hash'] != _fingerprint(profile)
+                or not isinstance(receipt['baseline'], int)
+                or not isinstance(receipt['submitted'], (int, float))
+                or ('user_pk' in receipt and (not isinstance(receipt['user_pk'], int) or receipt['user_pk'] <= 0))
+                or not re.fullmatch(r'[a-f0-9]{64}', receipt['prompt_hash'])
+                or receipt['submission'] not in ('unknown', 'dispatched')):
+            raise ValueError()
+        return receipt
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ClientError('resume_unavailable', 'The local request receipt is unavailable for the current Gemini account.')
 
 
 def _read_keys_worker(sender):
@@ -50,7 +110,7 @@ def _keys(timeout):
     sender.close()
     try:
         if not receiver.poll(timeout):
-            raise ClientError('local_access_timeout', 'Local Gemini data access timed out; no request was sent.')
+            raise ClientError('local_access_timeout', 'Local Gemini data access timed out. Check local access before retrying.')
         success, keys = receiver.recv()
         if not success:
             raise ClientError('local_access_denied', 'Allow local Gemini data access on this Mac, then retry.')
@@ -105,12 +165,7 @@ def _client(app):
 def _decoder(timeout):
     source = Path(__file__).with_name('_decrypt.swift')
     digest = hashlib.sha256(source.read_bytes()).hexdigest()[:20]
-    base = Path(os.environ.get('XDG_CACHE_HOME', str(Path.home() / '.cache')))
-    directory = base / 'gemini-doorbell'
-    project = Path(__file__).resolve().parent.parent
-    if directory.resolve().is_relative_to(project):
-        raise ClientError('unsafe_cache_location', 'Keep the runtime cache outside the project checkout.')
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory = _cache_directory()
     executable = directory / ('decrypt-' + digest)
     if executable.is_file():
         return executable
@@ -176,99 +231,153 @@ def _model_and_thinking(label):
     return model, thinking
 
 
-def ask(prompt, settings):
+def _observe(connection, receipt, keys, decoder, remaining, decoded, digests, diagnostics, settings, token):
+    raw = connection.execute(
+        'SELECT Z_PK,ZCHATUUID,ZISUSERTURN,ZMESSAGEINDEX,ZENCRYPTEDPROTOBYTES '
+        'FROM ZCHATMESSAGESTOREDMODEL WHERE Z_PK>? ORDER BY Z_PK', (receipt['baseline'],)).fetchall()
+    rows = [{'pk': pk, 'chat': chat, 'user': bool(user), 'index': index, 'blob': blob}
+            for pk, chat, user, index, blob in raw]
+
+    def decode(candidates):
+        changed = []
+        for row in candidates:
+            digest = hashlib.sha256(row['blob']).digest()
+            if digests.get(row['pk']) != digest:
+                changed.append(row)
+        if changed:
+            decoded.update(_messages(changed, keys, decoder, remaining(20)))
+            for row in changed:
+                digests[row['pk']] = hashlib.sha256(row['blob']).digest()
+
+    users = [row for row in rows if row['user']]
+    decode(users)
+    matched = [row for row in users
+               if receipt.get('user_pk', row['pk']) == row['pk']
+               and _fingerprint(decoded.get(row['pk'], {}).get('text', '')) == receipt['prompt_hash']
+               and decoded.get(row['pk'], {}).get('created', 0) >= receipt['submitted'] - 2]
+    if len({row['chat'] for row in matched}) > 1 or len(matched) > 1:
+        raise ClientError('ambiguous_reply', 'More than one new user message matches this request.')
+    if not matched:
+        return None
+    diagnostics['user_message_matched'] = True
+    user = matched[0]
+    if 'user_pk' not in receipt:
+        receipt['user_pk'] = user['pk']
+        _save_receipt(token, receipt)
+    message = decoded[user['pk']]
+    if message.get('delivery') == 2 or message.get('abort', 0):
+        raise ClientError('client_rejected_request', 'Gemini rejected the request. Check the client before retrying.')
+    assistants = [row for row in rows if not row['user'] and row['chat'] == user['chat']
+                  and row['index'] > user['index']]
+    decode(assistants)
+    for row in assistants:
+        message = decoded.get(row['pk'], {})
+        if message.get('sender') != 2:
+            continue
+        diagnostics['assistant_reply_found'] = True
+        if message.get('abort', 0):
+            diagnostics['assistant_state'] = 'aborted'
+            raise ClientError('generation_aborted', 'Gemini stopped generating the reply. Check the client before retrying.')
+        if message.get('complete') != 2 or not message.get('text'):
+            diagnostics['assistant_state'] = 'generating' if message.get('complete') == 1 else 'unknown'
+            continue
+        diagnostics['assistant_state'] = 'complete'
+        model, thinking = _model_and_thinking(message['label'])
+        if settings.expect_model != 'any' and model != settings.expect_model:
+            raise ClientError('model_mismatch', 'The reply did not confirm the expected model.')
+        if settings.expect_thinking != 'any' and thinking != settings.expect_thinking:
+            raise ClientError('thinking_mismatch', 'The reply did not confirm the expected thinking level.')
+        return Reply(message['text'].rstrip('\n'), model, thinking, diagnostics)
+    return None
+
+
+def ask(prompt, settings, resume_token=None):
     started = time.monotonic()
     deadline = started + settings.timeout
+    diagnostics = {'submission': 'not_attempted', 'user_message_matched': False,
+                   'assistant_reply_found': False, 'assistant_state': 'not_observed'}
+    token = None
+
     def remaining(limit):
         value = deadline - time.monotonic()
         if value <= 0:
-            raise ClientError('timeout', 'The request timed out; check Gemini before submitting it again.')
+            raise ClientError('timeout', 'The request timed out. Resume this request to check for a completed reply before resubmitting.')
         return min(limit, value)
 
-    _client(settings.app)
-    profile = _profile()
-    if settings.expect_thinking != 'any':
-        thinking = _thinking(profile)
-        if thinking != settings.expect_thinking:
-            raise ClientError('thinking_mismatch', 'Select the expected thinking level in Gemini before sending.')
-    lock_file = Path('/private/tmp') / ('gemini-doorbell-' + str(os.getuid()) + '.lock')
-    with lock_file.open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ClientError('request_in_progress', 'Another doorbell request is already running.')
-        decoder = _decoder(remaining(60))
-        keys = _keys(remaining(30))
-        process = subprocess.run(['/usr/bin/open', '-a', str(settings.app), 'googlegemini://newchat'],
-                                 capture_output=True, timeout=remaining(10))
-        if process.returncode:
-            raise ClientError('client_request_failed', 'Gemini could not open a new conversation.')
-        time.sleep(remaining(1))
-        database = Path.home() / ('Library/Caches/com.google.GeminiMacOS/Gemini/' + profile + '/ChatInfo2.store')
-        try:
-            connection = sqlite3.connect('file:' + str(database) + '?mode=ro', uri=True, timeout=5)
-            baseline = connection.execute('SELECT COALESCE(MAX(Z_PK),0) FROM ZCHATMESSAGESTOREDMODEL').fetchone()[0]
-        except sqlite3.Error:
-            raise ClientError('client_data_unavailable', 'Open a conversation in Gemini, then retry.')
-        try:
-            submitted = time.time()
-            uri = 'googlegemini://?' + urlencode({'prompt': prompt, 'action': 'submit'})
-            process = subprocess.run(['/usr/bin/open', '-a', str(settings.app), uri],
-                                     capture_output=True, timeout=remaining(10))
-            if process.returncode:
-                raise ClientError('client_request_failed', 'Gemini did not accept the request.')
-            decoded, digests = {}, {}
-            while time.monotonic() < deadline:
-                raw = connection.execute(
-                    'SELECT Z_PK,ZCHATUUID,ZISUSERTURN,ZMESSAGEINDEX,ZENCRYPTEDPROTOBYTES '
-                    'FROM ZCHATMESSAGESTOREDMODEL WHERE Z_PK>? ORDER BY Z_PK', (baseline,)).fetchall()
-                rows = [{'pk': pk, 'chat': chat, 'user': bool(user), 'index': index, 'blob': blob}
-                        for pk, chat, user, index, blob in raw]
-                users = [row for row in rows if row['user']]
-                changed = []
-                for row in users:
-                    digest = hashlib.sha256(row['blob']).digest()
-                    if digests.get(row['pk']) != digest:
-                        digests[row['pk']] = digest
-                        changed.append(row)
-                if changed:
-                    decoded.update(_messages(changed, keys, decoder, remaining(20)))
-                rejected = [row for row in users if decoded.get(row['pk'], {}).get('text') == prompt
-                            and (decoded.get(row['pk'], {}).get('delivery') == 2
-                                 or decoded.get(row['pk'], {}).get('abort', 0))]
-                if rejected:
-                    raise ClientError('client_rejected_request', 'Gemini rejected the request. Check the client account and conversation before retrying.')
-                matched = [row for row in users if decoded.get(row['pk'], {}).get('text') == prompt
-                           and decoded.get(row['pk'], {}).get('created', 0) >= submitted - 2]
-                chats = {row['chat'] for row in matched}
-                if len(chats) > 1:
-                    raise ClientError('ambiguous_reply', 'More than one new conversation matches this request.')
-                if matched:
-                    user = matched[0]
-                    assistants = [row for row in rows if not row['user'] and row['chat'] == user['chat']
-                                  and row['index'] > user['index']]
-                    changed = []
-                    for row in assistants:
-                        digest = hashlib.sha256(row['blob']).digest()
-                        if digests.get(row['pk']) != digest:
-                            digests[row['pk']] = digest
-                            changed.append(row)
-                    if changed:
-                        decoded.update(_messages(changed, keys, decoder, remaining(20)))
-                    for row in assistants:
-                        message = decoded.get(row['pk'], {})
-                        if message.get('sender') != 2 or message.get('complete') != 2 or not message.get('text'):
-                            continue
-                        model, thinking = _model_and_thinking(message['label'])
-                        if settings.expect_model != 'any' and model != settings.expect_model:
-                            raise ClientError('model_mismatch', 'The reply did not confirm the expected model.')
-                        if settings.expect_thinking != 'any' and thinking != settings.expect_thinking:
-                            raise ClientError('thinking_mismatch', 'The reply did not confirm the expected thinking level.')
-                        return Reply(message['text'].rstrip('\n'), model, thinking)
-                time.sleep(min(0.5, remaining(1)))
-        finally:
-            connection.close()
-    raise ClientError('timeout', 'No complete reply arrived; check Gemini before sending again.')
+    try:
+        # Validate length before any native operation, including opening a new chat.
+        uri = _request_uri(prompt) if resume_token is None else None
+        identity = _client(settings.app)
+        diagnostics['client_version'] = identity.get('CFBundleShortVersionString', 'unknown')
+        profile = _profile()
+        receipt = _load_receipt(resume_token, profile) if resume_token is not None else None
+        if receipt is not None:
+            token = resume_token
+            diagnostics['submission'] = receipt['submission']
+        elif settings.expect_thinking != 'any':
+            thinking = _thinking(profile)
+            if thinking != settings.expect_thinking:
+                raise ClientError('thinking_mismatch', 'Select the expected thinking level in Gemini before sending.')
+        lock_file = Path('/private/tmp') / ('gemini-doorbell-' + str(os.getuid()) + '.lock')
+        with lock_file.open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ClientError('request_in_progress', 'Another doorbell request is already running.')
+            decoder = _decoder(remaining(60))
+            keys = _keys(remaining(30))
+            if receipt is None:
+                process = subprocess.run(['/usr/bin/open', '-a', str(settings.app), 'googlegemini://newchat'],
+                                         capture_output=True, timeout=remaining(10))
+                if process.returncode:
+                    raise ClientError('client_request_failed', 'Gemini could not open a new conversation.')
+                time.sleep(remaining(1))
+            database = Path.home() / ('Library/Caches/com.google.GeminiMacOS/Gemini/' + profile + '/ChatInfo2.store')
+            try:
+                connection = sqlite3.connect('file:' + str(database) + '?mode=ro', uri=True,
+                                             timeout=remaining(5))
+            except sqlite3.Error:
+                raise ClientError('client_data_unavailable', 'Open a conversation in Gemini, then retry.')
+            try:
+                if receipt is None:
+                    baseline = connection.execute('SELECT COALESCE(MAX(Z_PK),0) FROM ZCHATMESSAGESTOREDMODEL').fetchone()[0]
+                    receipt = {'version': 1, 'baseline': baseline, 'submitted': time.time(),
+                               'profile_hash': _fingerprint(profile), 'prompt_hash': _fingerprint(prompt),
+                               'submission': 'unknown'}
+                    candidate_token = secrets.token_hex(16)
+                    _save_receipt(candidate_token, receipt)
+                    token = candidate_token
+                    # Persist the cursor before handing off. Interrupted dispatch is uncertain.
+                    remaining(10)
+                    diagnostics['submission'] = 'unknown'
+                    process = subprocess.run(['/usr/bin/open', '-a', str(settings.app), uri],
+                                             capture_output=True, timeout=remaining(10))
+                    if process.returncode:
+                        raise ClientError('client_request_failed', 'Gemini did not confirm request dispatch. Resume before retrying.')
+                    receipt['submission'] = 'dispatched'
+                    diagnostics['submission'] = 'dispatched'
+                    _save_receipt(token, receipt)
+                decoded, digests = {}, {}
+                while True:
+                    remaining(20)
+                    reply = _observe(connection, receipt, keys, decoder, remaining, decoded, digests, diagnostics, settings, token)
+                    diagnostics['elapsed_seconds'] = round(time.monotonic() - started, 3)
+                    if reply is not None:
+                        return reply
+                    time.sleep(min(0.5, remaining(1)))
+            finally:
+                connection.close()
+    except Exception as error:
+        diagnostics['elapsed_seconds'] = round(time.monotonic() - started, 3)
+        if isinstance(error, subprocess.TimeoutExpired):
+            error = ClientError('timeout', 'The local operation timed out. Resume if a token is available before resubmitting.')
+        elif isinstance(error, sqlite3.Error):
+            error = ClientError('client_data_unavailable', 'Gemini local records could not be read; resume before retrying.')
+        elif not isinstance(error, ClientError):
+            error = ClientError('local_client_error', 'The local Gemini request failed. Check the client and local prerequisites.')
+        error.diagnostics = diagnostics
+        error.resume_token = token
+        raise error from None
 
 
 def check(settings):

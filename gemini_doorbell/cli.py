@@ -83,12 +83,17 @@ def _parser():
     parser.add_argument('--expect-model', choices=MODELS, help='Optionally validate the reply model; does not switch the client (default: any)')
     parser.add_argument('--expect-thinking', choices=THINKING, help='Optionally validate the thinking level; does not switch the client (default: any)')
     parser.add_argument('--check', action='store_true', help='Check local prerequisites without sending a prompt')
+    parser.add_argument('--diagnostics', action='store_true', help='Include redacted request progress; no prompt or native identifiers')
+    parser.add_argument('--resume', metavar='TOKEN', help='Read a previous request using its opaque token; never submits a prompt')
     return parser
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     settings = None
+    arguments = None
+    diagnostics = None
+    resume_token = None
     options = argv[:argv.index('--')] if '--' in argv else argv
     json_output = ('--json' in options or '--format=json' in options
                    or any(options[index:index + 2] == ['--format', 'json'] for index in range(len(options))))
@@ -98,7 +103,7 @@ def main(argv=None):
         json_output = settings.format == 'json'
         from ._engine import ClientError, ask, check
         if arguments.check:
-            if arguments.prompt is not None or arguments.input is not None:
+            if arguments.prompt is not None or arguments.input is not None or arguments.resume is not None:
                 raise UsageError('--check does not accept prompt input.')
             result = check(settings)
             ready = all(result.values())
@@ -108,7 +113,11 @@ def main(argv=None):
                 for name, passed in result.items():
                     print(name.replace('_', ' ') + ': ' + ('ready' if passed else 'not ready'))
             return 0 if ready else 1
-        if arguments.input is not None:
+        if arguments.resume is not None:
+            if arguments.prompt is not None or arguments.input is not None:
+                raise UsageError('--resume does not accept a prompt or --input.')
+            prompt = None
+        elif arguments.input is not None:
             if arguments.prompt is not None:
                 raise UsageError('Use a prompt argument or --input, not both.')
             try:
@@ -121,14 +130,18 @@ def main(argv=None):
             prompt = sys.stdin.read().removesuffix('\n')
         else:
             prompt = arguments.prompt
-        if not prompt.strip():
+        if prompt is not None and not prompt.strip():
             raise UsageError('A nonempty prompt is required.')
-        reply = ask(prompt, settings)
+        reply = ask(prompt, settings, resume_token=arguments.resume)
         if json_output:
-            print(json.dumps({'response': reply.response, 'model': reply.model,
-                              'thinking': reply.thinking}, ensure_ascii=False))
+            output = {'response': reply.response, 'model': reply.model, 'thinking': reply.thinking}
+            if arguments.diagnostics:
+                output['diagnostics'] = reply.diagnostics
+            print(json.dumps(output, ensure_ascii=False))
         else:
             print(reply.response)
+            if arguments.diagnostics:
+                print(json.dumps({'diagnostics': reply.diagnostics}), file=sys.stderr)
         return 0
     except UsageError as error:
         code, message, status = 'invalid_configuration', str(error), 2
@@ -136,11 +149,21 @@ def main(argv=None):
         from ._engine import ClientError
         if isinstance(error, ClientError):
             code, message = error.code, str(error)
+            diagnostics, resume_token = error.diagnostics, error.resume_token
         else:
             code, message = 'local_client_error', 'The local Gemini request failed. Check the client and local prerequisites.'
         status = 1
     if json_output:
-        print(json.dumps({'error': {'code': code, 'message': message}}))
+        output = {'error': {'code': code, 'message': message}}
+        if resume_token:
+            output['error']['resume_token'] = resume_token
+        if arguments is not None and arguments.diagnostics and diagnostics is not None:
+            output['diagnostics'] = diagnostics
+        print(json.dumps(output))
     else:
         print('doorbell: ' + message, file=sys.stderr)
+        if resume_token:
+            print('Resume token: ' + resume_token, file=sys.stderr)
+        if arguments is not None and arguments.diagnostics and diagnostics is not None:
+            print(json.dumps({'diagnostics': diagnostics}), file=sys.stderr)
     return status

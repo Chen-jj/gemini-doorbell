@@ -1,6 +1,6 @@
 {
   "name": "gemini-doorbell",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A small local CLI for the installed native Gemini macOS app",
   "license": "MIT",
   "type": "module",
@@ -22,7 +22,8 @@
   "engines": {"node": ">=18"},
   "keywords": ["gemini", "cli", "macos", "local"],
   "scripts": {
-    "test": "node --test tests/npm-launcher.test.mjs && python3 -B -m unittest discover -s tests"
+    "test": "node --test tests/npm-launcher.test.mjs && python3 -B -m unittest discover -s tests",
+    "test:live": "node tests/live-acceptance.mjs"
   },
   "publishConfig": {
     "access": "public",
