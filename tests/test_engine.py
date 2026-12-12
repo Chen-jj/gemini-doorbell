@@ -23,7 +23,7 @@ RESPONSE = '{"items":[{"id":"k1","zh":"门开着。"}]}'
 
 
 @contextmanager
-def native_client(complete=2, unrelated=False, duplicate=False, abort=0):
+def native_client(complete=2, unrelated=False, duplicate=False, abort=0, user_delivery=None, user_created=None):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         database = root / 'Library/Caches/com.google.GeminiMacOS/Gemini/synthetic-profile/ChatInfo2.store'
@@ -39,7 +39,8 @@ def native_client(complete=2, unrelated=False, duplicate=False, abort=0):
 
         def message(sender, text, state=None, aborted=0):
             return json.dumps({'sender': sender, 'text': text, 'complete': state,
-                               'created': time.time(), 'delivery': None, 'abort': aborted,
+                               'created': user_created if sender == 1 and user_created is not None else time.time(),
+                               'delivery': user_delivery if sender == 1 else None, 'abort': aborted,
                                'label': 'Hydrogen 中阶' if sender == 2 else ''}).encode()
 
         def insert_user(connection, pk, chat, text):
@@ -138,6 +139,13 @@ class NativeRequestTests(unittest.TestCase):
                 engine.ask(PROMPT, SETTINGS)
             self.assertEqual(caught.exception.code, 'generation_aborted')
             self.assertEqual(caught.exception.diagnostics['assistant_state'], 'aborted')
+
+    def test_rejected_user_record_without_timestamp_does_not_turn_into_timeout(self):
+        with native_client(user_delivery=2, user_created=0):
+            with self.assertRaises(engine.ClientError) as caught:
+                engine.ask(PROMPT, SETTINGS)
+            self.assertEqual(caught.exception.code, 'client_rejected_request')
+            self.assertTrue(caught.exception.diagnostics['user_message_matched'])
 
     def test_completed_reply_metadata_checks_do_not_switch_client_settings(self):
         with native_client() as (_, _, commands, _, _):

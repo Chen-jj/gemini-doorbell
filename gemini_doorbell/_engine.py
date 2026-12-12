@@ -251,6 +251,15 @@ def _observe(connection, receipt, keys, decoder, remaining, decoded, digests, di
 
     users = [row for row in rows if row['user']]
     decode(users)
+    # Rejected native requests can lack a creation timestamp. Preserve their
+    # terminal status instead of waiting forever for a timestamp to appear.
+    rejected = [row for row in users
+                if receipt.get('user_pk', row['pk']) == row['pk']
+                and _fingerprint(decoded.get(row['pk'], {}).get('text', '')) == receipt['prompt_hash']
+                and (decoded[row['pk']].get('delivery') == 2 or decoded[row['pk']].get('abort', 0))]
+    if rejected:
+        diagnostics['user_message_matched'] = True
+        raise ClientError('client_rejected_request', 'Gemini rejected the request. Check the client before retrying.')
     matched = [row for row in users
                if receipt.get('user_pk', row['pk']) == row['pk']
                and _fingerprint(decoded.get(row['pk'], {}).get('text', '')) == receipt['prompt_hash']
