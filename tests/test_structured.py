@@ -82,7 +82,10 @@ class StructuredCliTests(unittest.TestCase):
                     self.assertEqual(result['error']['code'], 'response_schema_mismatch')
 
     def test_strict_json_accepts_one_fence_and_rejects_invalid_content(self):
+        quoted = {'guidance': 'Quote "The door is open."\nPath: A\\B',
+                  'reason': 'Keep the original "words" and backslash \\.'}
         cases = [('{"ok":true}', {'ok': True}), ('```json\n{"ok":true}\n```', {'ok': True}),
+                 ('```json\n' + json.dumps(quoted) + '\n```', quoted),
                  ('null', None), ('false', False), ('[1,"中文"]', [1, '中文']),
                  ('{"ok":true,}', ...), ('{"ok":true,"ok":false}', ...),
                  ('{"value":NaN}', ...), ('{"value":1e999}', ...),

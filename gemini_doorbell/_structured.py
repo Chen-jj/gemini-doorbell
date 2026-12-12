@@ -98,8 +98,16 @@ class ResponseContract:
 
     def prompt(self, text):
         instruction = ('\n\nResponse format requirement: Return exactly one valid JSON value. '
-                       'No Markdown fences or commentary. Use double-quoted keys and strings, '
-                       'escaped control characters, and no trailing commas, NaN or Infinity.')
+                       'Keep the JSON value on one line inside exactly one fenced code block tagged json. '
+                       'The response must start with ```json on its own line and end with ``` on its own line. '
+                       'Do not include commentary outside that block; keep JSON escape characters inside it. '
+                       'Use double-quoted keys and strings. Inside a JSON string, encode every '
+                       'embedded double quote as \\" and every literal backslash as \\\\. '
+                       'Encode line breaks as \\n. Preserve the source text by escaping it; '
+                       'do not paste raw quotation marks, backslashes, or line breaks into strings. '
+                       'Use no trailing commas, NaN or Infinity.')
+        example = json.dumps({'text': 'He said "open".\nPath: A\\B'}, ensure_ascii=False, separators=(',', ':'))
+        instruction += '\nJSON escaping syntax example only; do not copy its keys or content: ' + example
         if self.has_schema:
             instruction += '\nThe JSON value must satisfy this JSON Schema:\n' + json.dumps(self.schema, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
         return text + instruction

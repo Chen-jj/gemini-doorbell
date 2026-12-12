@@ -1,6 +1,6 @@
 {
   "name": "gemini-doorbell",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "A small local CLI for the installed native Gemini macOS app",
   "license": "MIT",
   "type": "module",

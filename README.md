@@ -116,6 +116,25 @@ gemini-doorbell --no-config --json --response-schema judge-schema.json --resume 
 
 Recovery only reads and revalidates the original reply. A completed malformed reply will still fail; changing it requires a deliberate new request. Missing or changed original response options return `response_contract_mismatch`. Receipts store only the response mode and schema fingerprint, without schema text or conversation content. Raw replies from an older/plain request may also be checked by explicitly adding structured options to `--resume`.
 
+### Native constraints and a bounded retry policy
+
+The supported native URL interface has no verified schema-constrained decoding control. Gemini API structured-output options belong to the API interface. In native acceptance on client 1.153.4.1690, adding `response_mime_type` / `response_json_schema` or the camel-case alternatives to a synthetic native URL did not prevent a plain `NOT_JSON` reply. Binary protocol names alone do not establish a usable native option. Doorbell therefore promises local validation, rather than guaranteed valid first-generation output.
+
+Judge explanations are particularly sensitive to copied English quotes and backslashes. Plain JSON synthetic Judge replies lost the required escaping; stronger escaping instructions alone did not fix the samples. A `json` code-block response preserved the escaping and passed validation. Structured generation now requests one JSON code block with explicit escaping rules and a correctly serialized example for quotes, line breaks and a path such as `A\\B`. The CLI removes the outer fence and strictly validates the value. JSON text output remains normalized, while envelope consumers should use `data`; `response` retains the native text and may contain the fence. This formatting measure is not constrained decoding. Unescaped quotes can be ambiguous, so Doorbell does not silently guess how to repair them.
+
+Use a caller-owned job lock, store its attempt count and current opaque token, and accept at most one validated result. Apply this policy with `--diagnostics`:
+
+| Result | Action |
+| --- | --- |
+| Success with validated `data` | Check business rules such as subtitle IDs, then finish the job once |
+| Timeout or uncertain dispatch | Query the same token with `--resume`; do not submit a new prompt while completion is unknown |
+| `invalid_response_json` and `assistant_state: complete` | Fail the job, or explicitly authorize **one** fresh corrective request using the original input/schema and stronger escaping instructions |
+| Corrective request times out | Resume that corrective request's token, never the earlier request or another fresh submission |
+| Corrective request also fails | Stop and retain the attempt records for manual handling |
+| Schema/business mismatch, unavailable records, or other errors | Stop; avoid treating these as permission for a format retry |
+
+The one corrective request consumes another model request and may produce a different judgment. The caller must keep the original input, use the same schema, and impose an overall deadline. Doorbell does not retain prompt text for reconstructing a retry and does not implement an automatic retry loop. If valid JSON on every first request is a hard requirement, the current native interface does not meet it.
+
 ## Pipeline diagnostics and timeout recovery
 
 ```sh
