@@ -59,6 +59,8 @@ The default configuration file is `~/.config/gemini-doorbell/config.json`. Comma
 | `--expect-thinking` | Verify `low`, `medium`, `high`, `deep`, or `any` |
 | `--diagnostics` | Include redacted progress in JSON output, or on stderr for text output |
 | `--resume TOKEN` | Wait for an earlier request using its opaque local token, without sending another prompt |
+| `--response-json` | Require strict JSON; JSON envelopes also include parsed `data` |
+| `--response-schema FILE` | Require JSON validated against a local JSON Schema; implies `--response-json` |
 
 The expectation options validate client settings and the completed reply. They do not change the model picker. Select the model and thinking level in Gemini before running an explicit expectation check. For a specific thinking expectation, disable automatic model selection. With no expectation options, doorbell follows your client's current selection. Model availability remains subject to your Gemini account.
 
@@ -79,6 +81,40 @@ Text output is the completed reply. JSON output has this shape:
 `model` and `thinking` come from the completed assistant message's native model label, rather than the current picker or the requested expectation. A recognized Hydrogen middle-tier reply returns `hydrogen` and `medium`. Unrecognized labels return `unknown`; explicit expectation checks fail instead of substituting the expected value. This identifies the model reported by the client, not a backend build identifier.
 
 Errors have a stable code and a short message, with a nonzero exit status. Without `--diagnostics`, successful JSON retains exactly the three fields above.
+
+## Validated structured output
+
+`--json` formats the CLI envelope and keeps the original text behavior. Opt into reply validation for a translation or Judge pipeline:
+
+```sh
+gemini-doorbell --no-config --json --response-schema judge-schema.json --timeout 120 < prompt.txt
+gemini-doorbell --no-config --json --response-json --timeout 120 < prompt.txt
+```
+
+Schema mode validates the schema before sending, adds JSON/schema instructions to the prompt, and validates the completed reply locally. A successful structured envelope includes the original `response`, actual `model` / `thinking`, and parsed `data`. Consume **`data`** in the pipeline; it has already passed syntax and, when requested, schema checks:
+
+```json
+{
+  "response": "{\"decision\":\"keep\",\"target_chunk_ids\":[\"s1\"],\"guidance\":\"\",\"reason\":\"Translation is correct.\"}",
+  "model": "hydrogen",
+  "thinking": "medium",
+  "data": {"decision":"keep","target_chunk_ids":["s1"],"guidance":"","reason":"Translation is correct."}
+}
+```
+
+Without `--json`, structured mode prints only the normalized JSON value. Ordinary text and `--json` calls retain their existing output and do not invoke the schema validator.
+
+JSON parsing accepts whitespace or one whole `json`/unlabelled Markdown fence. It rejects surrounding prose, trailing commas, duplicate object keys and nonfinite numbers. It does not repair malformed JSON or silently extract one object from a larger reply. Invalid JSON returns `invalid_response_json`; valid JSON failing the schema returns `response_schema_mismatch`. Neither error returns `data` or response content. `--diagnostics` can report validity flags, a character offset, or the failed schema keyword without disclosing values or property paths.
+
+Schema validation uses the npm dependency Ajv. An undeclared draft uses Draft 7; declared Draft 7, 2019-09 and 2020-12 are supported. This includes `required`, `additionalProperties`, `enum`, arrays, `anyOf` and `null`. Formats are treated as annotations. Unknown keywords, invalid schemas and unresolved references fail before submission; remote references are never fetched. A schema file may contain up to 128 KiB, and the complete augmented prompt remains subject to the encoded URI transport limit.
+
+This is local enforcement: a successful exit guarantees validated data, while a model reply with invalid content produces a nonzero exit. **No automatic correction request or retry is sent.** Format failures and timeouts after handoff include `error.resume_token`. Resume with the same structured options and an equivalent schema:
+
+```sh
+gemini-doorbell --no-config --json --response-schema judge-schema.json --resume "$token" --timeout 120
+```
+
+Recovery only reads and revalidates the original reply. A completed malformed reply will still fail; changing it requires a deliberate new request. Missing or changed original response options return `response_contract_mismatch`. Receipts store only the response mode and schema fingerprint, without schema text or conversation content. Raw replies from an older/plain request may also be checked by explicitly adding structured options to `--resume`.
 
 ## Pipeline diagnostics and timeout recovery
 
@@ -116,7 +152,7 @@ stdin and `--input` both carry UTF-8 prompt text through the native URL handoff.
 
 The supported transport limit is **131,072 bytes (128 KiB) for the entire encoded URI**, including the scheme, query keys and action. Larger requests return `prompt_too_large` before opening Gemini or submitting a prompt. This is an explicit Doorbell transport bound, not a model context or output-token limit. Unicode, spaces and JSON punctuation expand during URL encoding, so source-file size is not the encoded size.
 
-Doorbell returns the complete assistant text without parsing or repairing model JSON. The pipeline should parse `response`, validate its JSON schema and check subtitle IDs before accepting the translation. Model context size, output length and schema adherence depend on the selected client model/account; reduce subtitle batches if those validations fail.
+By default, Doorbell returns the complete assistant text. Use `--response-schema` to parse and validate model JSON before success, then check business rules such as expected subtitle IDs in `data`. Model context size, output length and first-attempt schema adherence depend on the selected client model/account; reduce subtitle batches if those validations fail.
 
 Native acceptance on 2026-12-12 used Gemini 1.153.4.1690, Hydrogen, a fresh clone and an npm tarball installed into an external temporary prefix. All completed replies reported `hydrogen` / `medium`:
 
@@ -141,9 +177,16 @@ The supported interfaces are `gemini-doorbell`, `doorbell`, and the local `./doo
 
 ## Development
 
+For a clone, install development dependencies into an external prefix; npm-installed commands already include their schema dependency. Keep installation products outside the checkout:
+
 ```sh
-npm test
+mkdir -p /private/tmp/doorbell-test-deps
+cp package.json package-lock.json /private/tmp/doorbell-test-deps/
+npm ci --prefix /private/tmp/doorbell-test-deps --ignore-scripts --no-audit --no-fund
+NODE_PATH=/private/tmp/doorbell-test-deps/node_modules npm test
 ```
+
+The same `NODE_PATH` makes `./doorbell --response-schema` available from a clone. `--response-json` alone needs no schema dependency.
 
 Run opt-in real acceptance from a fresh clone, with the selected Gemini model set to Hydrogen and middle-tier thinking. It sends synthetic translation requests through the public commands and checks strict JSON, 100 subtitle IDs, encoded transport lengths, timeout recovery, and repeated recovery:
 
@@ -152,6 +195,12 @@ npm run test:live -- --output /private/tmp/doorbell-live-acceptance
 ```
 
 Pass repeated `--command` paths to also test `gemini-doorbell` / `doorbell` installed from an npm tarball into a temporary prefix. Keep the tarball, prefix and acceptance directory outside the checkout. The evidence directory contains live synthetic responses; the console reports only progress and validation summaries. Contract checks in `npm test` use synthetic native records and never call Gemini.
+
+The smaller structured acceptance checks the synthetic Judge schema, `anyOf`/`null`, and a rejected structured reply followed by read-only recovery:
+
+```sh
+NODE_PATH=/private/tmp/doorbell-test-deps/node_modules npm run test:structured-live -- --output /private/tmp/doorbell-structured-acceptance
+```
 
 ## License
 

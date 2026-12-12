@@ -1,10 +1,11 @@
 """The only supported public interface."""
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
 import sys
+import time
 
 
 class UsageError(Exception):
@@ -85,6 +86,8 @@ def _parser():
     parser.add_argument('--check', action='store_true', help='Check local prerequisites without sending a prompt')
     parser.add_argument('--diagnostics', action='store_true', help='Include redacted request progress; no prompt or native identifiers')
     parser.add_argument('--resume', metavar='TOKEN', help='Read a previous request using its opaque token; never submits a prompt')
+    parser.add_argument('--response-json', action='store_true', help='Require a strict JSON reply; --json also includes parsed data')
+    parser.add_argument('--response-schema', metavar='FILE', help='Require a JSON reply validated against a local JSON Schema file')
     return parser
 
 
@@ -102,8 +105,9 @@ def main(argv=None):
         settings = _settings(arguments)
         json_output = settings.format == 'json'
         from ._engine import ClientError, ask, check
+        structured = arguments.response_json or arguments.response_schema is not None
         if arguments.check:
-            if arguments.prompt is not None or arguments.input is not None or arguments.resume is not None:
+            if arguments.prompt is not None or arguments.input is not None or arguments.resume is not None or structured:
                 raise UsageError('--check does not accept prompt input.')
             result = check(settings)
             ready = all(result.values())
@@ -132,16 +136,44 @@ def main(argv=None):
             prompt = arguments.prompt
         if prompt is not None and not prompt.strip():
             raise UsageError('A nonempty prompt is required.')
-        reply = ask(prompt, settings, resume_token=arguments.resume)
+        data = None
+        if structured:
+            from ._structured import ResponseContract
+            deadline = time.monotonic() + settings.timeout
+
+            def remaining():
+                value = deadline - time.monotonic()
+                if value <= 0:
+                    raise ClientError('timeout', 'Structured response processing timed out; resume an existing request before resubmitting.')
+                return value
+
+            contract = ResponseContract.prepare(arguments.response_schema, timeout=min(10, remaining()))
+            request_prompt = None if arguments.resume is not None else contract.prompt(prompt)
+            reply = ask(request_prompt, replace(settings, timeout=remaining()), resume_token=arguments.resume,
+                        response_contract=contract.metadata())
+            try:
+                data = contract.validate(reply.response, timeout=min(10, remaining()))
+            except ClientError as error:
+                error.resume_token = getattr(reply, 'resume_token', None)
+                error.diagnostics = {**(reply.diagnostics or {}), **getattr(error, 'validation_details', {})}
+                raise
+            if arguments.diagnostics:
+                reply_diagnostics = {**(reply.diagnostics or {}), 'response_json_valid': True}
+                if contract.has_schema:
+                    reply_diagnostics['response_schema_valid'] = True
+        else:
+            reply = ask(prompt, settings, resume_token=arguments.resume)
         if json_output:
             output = {'response': reply.response, 'model': reply.model, 'thinking': reply.thinking}
+            if structured:
+                output['data'] = data
             if arguments.diagnostics:
-                output['diagnostics'] = reply.diagnostics
+                output['diagnostics'] = reply_diagnostics if structured else reply.diagnostics
             print(json.dumps(output, ensure_ascii=False))
         else:
-            print(reply.response)
+            print(json.dumps(data, ensure_ascii=False, allow_nan=False) if structured else reply.response)
             if arguments.diagnostics:
-                print(json.dumps({'diagnostics': reply.diagnostics}), file=sys.stderr)
+                print(json.dumps({'diagnostics': reply_diagnostics if structured else reply.diagnostics}), file=sys.stderr)
         return 0
     except UsageError as error:
         code, message, status = 'invalid_configuration', str(error), 2
@@ -152,7 +184,7 @@ def main(argv=None):
             diagnostics, resume_token = error.diagnostics, error.resume_token
         else:
             code, message = 'local_client_error', 'The local Gemini request failed. Check the client and local prerequisites.'
-        status = 1
+        status = 2 if code == 'invalid_response_schema' else 1
     if json_output:
         output = {'error': {'code': code, 'message': message}}
         if resume_token:

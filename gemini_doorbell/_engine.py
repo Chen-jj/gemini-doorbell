@@ -34,6 +34,7 @@ class Reply:
     model: str
     thinking: str
     diagnostics: dict = None
+    resume_token: str = None
 
 
 # A transport bound, separate from Gemini's account/model context limits.
@@ -86,6 +87,14 @@ def _load_receipt(token, profile):
                 or ('user_pk' in receipt and (not isinstance(receipt['user_pk'], int) or receipt['user_pk'] <= 0))
                 or not re.fullmatch(r'[a-f0-9]{64}', receipt['prompt_hash'])
                 or receipt['submission'] not in ('unknown', 'dispatched')):
+            raise ValueError()
+        contract = receipt.get('response_contract')
+        if contract is not None and not (
+                contract == {'mode': 'json'} or
+                isinstance(contract, dict) and set(contract) == {'mode', 'schema_sha256'}
+                and contract.get('mode') == 'schema'
+                and isinstance(contract.get('schema_sha256'), str)
+                and re.fullmatch(r'[a-f0-9]{64}', contract['schema_sha256'])):
             raise ValueError()
         return receipt
     except (OSError, ValueError, KeyError, TypeError):
@@ -296,11 +305,11 @@ def _observe(connection, receipt, keys, decoder, remaining, decoded, digests, di
             raise ClientError('model_mismatch', 'The reply did not confirm the expected model.')
         if settings.expect_thinking != 'any' and thinking != settings.expect_thinking:
             raise ClientError('thinking_mismatch', 'The reply did not confirm the expected thinking level.')
-        return Reply(message['text'].rstrip('\n'), model, thinking, diagnostics)
+        return Reply(message['text'].rstrip('\n'), model, thinking, diagnostics, token)
     return None
 
 
-def ask(prompt, settings, resume_token=None):
+def ask(prompt, settings, resume_token=None, response_contract=None):
     started = time.monotonic()
     deadline = started + settings.timeout
     diagnostics = {'submission': 'not_attempted', 'user_message_matched': False,
@@ -323,6 +332,9 @@ def ask(prompt, settings, resume_token=None):
         if receipt is not None:
             token = resume_token
             diagnostics['submission'] = receipt['submission']
+            saved_contract = receipt.get('response_contract')
+            if saved_contract is not None and saved_contract != response_contract:
+                raise ClientError('response_contract_mismatch', 'Resume with the original response options and the same schema.')
         elif settings.expect_thinking != 'any':
             thinking = _thinking(profile)
             if thinking != settings.expect_thinking:
@@ -353,6 +365,8 @@ def ask(prompt, settings, resume_token=None):
                     receipt = {'version': 1, 'baseline': baseline, 'submitted': time.time(),
                                'profile_hash': _fingerprint(profile), 'prompt_hash': _fingerprint(prompt),
                                'submission': 'unknown'}
+                    if response_contract is not None:
+                        receipt['response_contract'] = response_contract
                     candidate_token = secrets.token_hex(16)
                     _save_receipt(candidate_token, receipt)
                     token = candidate_token

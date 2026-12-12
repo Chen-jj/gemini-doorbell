@@ -1,9 +1,15 @@
 """Public CLI contract checks; no account data or model calls are used."""
 import json
+import io
+from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from gemini_doorbell.cli import main
 
 
 COMMAND = Path(__file__).resolve().parents[1] / 'doorbell'
@@ -12,6 +18,21 @@ COMMAND = Path(__file__).resolve().parents[1] / 'doorbell'
 class CliContractTests(unittest.TestCase):
     def call(self, *arguments, input=''):
         return subprocess.run([str(COMMAND), *arguments], input=input, text=True, capture_output=True)
+
+    def test_structured_json_failure_returns_original_request_token(self):
+        reply = SimpleNamespace(response='{"decision":"keep",}', model='hydrogen', thinking='medium',
+                                diagnostics={'submission': 'dispatched', 'assistant_state': 'complete'},
+                                resume_token='a' * 32)
+        output = io.StringIO()
+        with patch('gemini_doorbell._engine.ask', return_value=reply) as request, \
+                redirect_stdout(output), redirect_stderr(io.StringIO()):
+            status = main(['--no-config', '--json', '--response-json', 'Synthetic judge request.'])
+        result = json.loads(output.getvalue())
+        self.assertEqual(status, 1)
+        self.assertEqual(result['error']['code'], 'invalid_response_json')
+        self.assertEqual(result['error']['resume_token'], reply.resume_token)
+        self.assertNotIn('data', result)
+        request.assert_called_once()
 
     def test_help_describes_only_the_public_interface(self):
         result = self.call('--help')

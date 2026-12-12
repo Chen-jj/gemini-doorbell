@@ -83,6 +83,27 @@ def native_client(complete=2, unrelated=False, duplicate=False, abort=0, user_de
 
 
 class NativeRequestTests(unittest.TestCase):
+    def test_structured_resume_checks_original_options_without_resubmission(self):
+        for contract in ({'mode': 'json'}, {'mode': 'schema', 'schema_sha256': 'd' * 64}):
+            with self.subTest(contract=contract), native_client() as (_, _, commands, _, _):
+                reply = engine.ask(PROMPT, SETTINGS, response_contract=contract)
+                before = len(commands)
+                for changed in (None, {'mode': 'schema', 'schema_sha256': 'e' * 64}):
+                    with self.assertRaises(engine.ClientError) as caught:
+                        engine.ask(None, SETTINGS, resume_token=reply.resume_token, response_contract=changed)
+                    self.assertEqual(caught.exception.code, 'response_contract_mismatch')
+                    self.assertEqual(caught.exception.resume_token, reply.resume_token)
+                recovered = engine.ask(None, SETTINGS, resume_token=reply.resume_token, response_contract=contract)
+                self.assertEqual(recovered.response, RESPONSE)
+                self.assertEqual(len(commands), before)
+
+    def test_completed_reply_retains_its_opaque_recovery_token(self):
+        with native_client():
+            reply = engine.ask(PROMPT, SETTINGS)
+            token = getattr(reply, 'resume_token', None)
+            self.assertIsNotNone(token)
+            self.assertRegex(token, r'^[a-f0-9]{32}$')
+
     def test_percent_decoding_preserves_the_exact_prompt_and_matches_its_reply(self):
         with native_client(unrelated=True) as (_, _, commands, _, _):
             reply = engine.ask(PROMPT, SETTINGS)

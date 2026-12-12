@@ -27,6 +27,6 @@ test('npm publication includes only declared runtime files', () => {
   assert.equal(metadata.publishConfig.registry, 'https://registry.npmjs.org');
   assert.equal(metadata.publishConfig.access, 'public');
   assert.equal(metadata.author, undefined);
-  assert.equal(metadata.dependencies, undefined);
+  assert.deepEqual(Object.keys(metadata.dependencies), ['ajv']);
   assert.ok(metadata.files.every(file => !/evidence|acceptance|\.log|\.npmrc/.test(file)));
 });
